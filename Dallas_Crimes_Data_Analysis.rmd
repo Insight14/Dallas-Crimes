@@ -1,0 +1,277 @@
+---
+title: "Dallas Crime: Housing & Income Analysis"
+author: "Sri Satya Sourish Reddy"
+date: "2026-04-07"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+library(dplyr)
+library(tigris)
+library(sf)
+library(scales)
+options(tigris_use_cache = TRUE)
+```
+
+---
+
+# Data Loading & Cleaning
+
+```{r}
+# Load arrests data
+arrests <- read.csv("Police_Arrests.csv")
+arrests$Arrest.City[arrests$Arrest.City == "Dalas"] <- "Dallas"
+arrests <- arrests[arrests$Arrest.City == "Dallas", ]
+colnames(arrests)[colnames(arrests) == "Arrest.Zipcode"] <- "ZIP_CODE"
+arrests$ZIP_CODE <- as.character(arrests$ZIP_CODE)
+```
+
+```{r}
+# Load income data
+income <- read.csv("us_income_zipcode.csv")
+colnames(income)[colnames(income) == "ZIP"] <- "ZIP_CODE"
+income$ZIP_CODE <- as.character(income$ZIP_CODE)
+
+income_agg <- income %>%
+  group_by(ZIP_CODE) %>%
+  summarise(mean_family_income = mean(Families.Mean.Income..Dollars., na.rm = TRUE))
+
+# Load housing data
+housing <- read.csv("DFW_real_Estate_Data.csv")
+colnames(housing)[colnames(housing) == "ZIP.OR.POSTAL.CODE"] <- "ZIP_CODE"
+housing$ZIP_CODE <- as.character(housing$ZIP_CODE)
+
+housing_agg <- housing %>%
+  group_by(ZIP_CODE) %>%
+  summarise(mean_price = mean(PRICE, na.rm = TRUE))
+
+# Arrest count per ZIP
+arrest_counts <- arrests %>%
+  group_by(ZIP_CODE) %>%
+  summarise(arrest_count = n())
+
+# Merge
+zip_data <- arrest_counts %>%
+  left_join(income_agg,  by = "ZIP_CODE") %>%
+  left_join(housing_agg, by = "ZIP_CODE") %>%
+  filter(!is.na(mean_family_income), !is.na(mean_price))
+
+head(zip_data)
+```
+
+---
+
+# Choropleth Maps
+
+```{r}
+# Download Texas ZIP code boundaries
+tx_zips <- zctas(state = "TX", year = 2010)
+tx_zips$ZCTA5CE10 <- as.character(tx_zips$ZCTA5CE10)
+zip_data$ZIP_CODE  <- as.character(zip_data$ZIP_CODE)
+
+# Merge boundaries with your data
+map_data <- tx_zips %>%
+  left_join(zip_data, by = c("ZCTA5CE10" = "ZIP_CODE")) %>%
+  filter(!is.na(arrest_count))
+```
+
+```{r}
+# Map 1: Arrest Count by ZIP
+ggplot(map_data) +
+  geom_sf(aes(fill = arrest_count), color = "white", linewidth = 0.2) +
+  scale_fill_gradient(low = "#cce5ff", high = "#003366",
+                      na.value = "grey90",
+                      name = "Arrest Count") +
+  labs(title = "Arrest Count by ZIP Code in Dallas County") +
+  theme_void() +
+  theme(plot.title = element_text(face = "bold", size = 14))
+```
+
+```{r}
+# Map 2: Mean Family Income by ZIP
+ggplot(map_data) +
+  geom_sf(aes(fill = mean_family_income), color = "white", linewidth = 0.2) +
+  scale_fill_gradient(low = "#fff7bc", high = "#cc4c02",
+                      na.value = "grey90",
+                      name = "Mean Income ($)",
+                      labels = scales::dollar) +
+  labs(title = "Mean Family Income by ZIP Code in Dallas County") +
+  theme_void() +
+  theme(plot.title = element_text(face = "bold", size = 14))
+```
+
+```{r}
+# Map 3: Mean Housing Price by ZIP
+ggplot(map_data) +
+  geom_sf(aes(fill = mean_price), color = "white", linewidth = 0.2) +
+  scale_fill_gradient(low = "#edf8e9", high = "#005a32",
+                      na.value = "grey90",
+                      name = "Mean Price ($)",
+                      labels = scales::dollar) +
+  labs(title = "Mean Housing Price by ZIP Code in Dallas County") +
+  theme_void() +
+  theme(plot.title = element_text(face = "bold", size = 14))
+```
+
+---
+
+# Plot 1 — Income Distribution After Merge
+
+```{r}
+ggplot(zip_data, aes(x = mean_family_income)) +
+  geom_histogram(fill = "gray40", color = "white", bins = 30) +
+  labs(
+    title = "Income Distribution of Dallas ZIP Codes (After Merge)",
+    x     = "Mean Family Income ($)",
+    y     = "Count"
+  ) +
+  theme_bw()
+```
+
+---
+
+# Plot 2 — Arrests by ZIP Code (Top 15)
+
+```{r}
+top_zips <- zip_data %>%
+  arrange(desc(arrest_count)) %>%
+  slice(1:15)
+
+ggplot(top_zips, aes(x = reorder(ZIP_CODE, arrest_count), y = arrest_count)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Top 15 Dallas ZIP Codes by Arrest Count (2016–2019)",
+    x     = "ZIP Code",
+    y     = "Number of Arrests"
+  ) +
+  theme_bw()
+```
+
+---
+
+# Plot 3 — Mean Income vs Arrest Count
+
+```{r}
+ggplot(zip_data, aes(x = mean_family_income, y = arrest_count)) +
+  geom_point(alpha = 0.7, color = "tomato", size = 2.5) +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  labs(
+    title    = "Mean Family Income vs Arrest Count by ZIP Code",
+    subtitle = "Each point represents one Dallas ZIP code",
+    x        = "Mean Family Income ($)",
+    y        = "Number of Arrests"
+  ) +
+  theme_bw()
+
+cor_income <- cor(zip_data$mean_family_income, zip_data$arrest_count,
+                  use = "complete.obs")
+cat(sprintf("Pearson correlation (income vs arrests): %.4f\n", cor_income))
+```
+
+---
+
+# Plot 4 — Mean Housing Price vs Arrest Count
+
+```{r}
+ggplot(zip_data, aes(x = mean_price, y = arrest_count)) +
+  geom_point(alpha = 0.7, color = "seagreen", size = 2.5) +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  scale_x_continuous(labels = scales::dollar) +
+  labs(
+    title    = "Mean Housing Price vs Arrest Count by ZIP Code",
+    subtitle = "Each point represents one Dallas ZIP code",
+    x        = "Mean Home Sale Price ($)",
+    y        = "Number of Arrests"
+  ) +
+  theme_bw()
+
+cor_housing <- cor(zip_data$mean_price, zip_data$arrest_count,
+                   use = "complete.obs")
+cat(sprintf("Pearson correlation (housing price vs arrests): %.4f\n", cor_housing))
+```
+
+---
+
+# Plot 5 — Income Quintile vs Average Arrests
+
+```{r}
+zip_data$income_quintile <- ntile(zip_data$mean_family_income, 5)
+zip_data$income_quintile <- factor(zip_data$income_quintile,
+                                   labels = c("Lowest 20%", "20-40%",
+                                              "40-60%", "60-80%",
+                                              "Highest 20%"))
+
+quintile_summary <- zip_data %>%
+  group_by(income_quintile) %>%
+  summarise(avg_arrests = mean(arrest_count))
+
+ggplot(quintile_summary, aes(x = income_quintile, y = avg_arrests,
+                              fill = income_quintile)) +
+  geom_bar(stat = "identity") +
+  scale_fill_brewer(palette = "RdYlGn") +
+  labs(
+    title = "Average Arrests by Neighborhood Income Quintile",
+    x     = "Income Quintile",
+    y     = "Average Arrest Count per ZIP Code",
+    fill  = "Income Group"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+---
+
+# Plot 6 — Housing Price Quintile vs Average Arrests
+
+```{r}
+zip_data$price_quintile <- ntile(zip_data$mean_price, 5)
+zip_data$price_quintile <- factor(zip_data$price_quintile,
+                                  labels = c("Lowest 20%", "20-40%",
+                                             "40-60%", "60-80%",
+                                             "Highest 20%"))
+
+price_summary <- zip_data %>%
+  group_by(price_quintile) %>%
+  summarise(avg_arrests = mean(arrest_count))
+
+ggplot(price_summary, aes(x = price_quintile, y = avg_arrests,
+                           fill = price_quintile)) +
+  geom_bar(stat = "identity") +
+  scale_fill_brewer(palette = "RdYlGn") +
+  labs(
+    title = "Average Arrests by Neighborhood Housing Price Quintile",
+    x     = "Housing Price Quintile",
+    y     = "Average Arrest Count per ZIP Code",
+    fill  = "Price Group"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+---
+
+# Statistical Test — Is the relationship significant?
+
+```{r}
+model <- lm(arrest_count ~ mean_family_income + mean_price, data = zip_data)
+summary(model)
+```
+
+```{r}
+zip_data$fitted <- fitted(model)
+
+ggplot(zip_data, aes(x = fitted, y = arrest_count)) +
+  geom_point(alpha = 0.6, color = "steelblue") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "red") +
+  labs(
+    title    = "Regression: Fitted vs Actual Arrest Counts",
+    subtitle = "Dashed line = perfect prediction",
+    x        = "Fitted (Predicted) Arrests",
+    y        = "Actual Arrests"
+  ) +
+  theme_bw()
+```
